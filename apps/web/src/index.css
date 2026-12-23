@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; }
+html { scroll-behavior: smooth; }
+body { @apply bg-ink text-slate-100 font-sans antialiased; }
+::selection { background: rgba(45,212,191,.35); }
+
+.glass { background: rgba(13,20,28,.72); backdrop-filter: blur(14px); border: 1px solid rgba(148,184,214,.14); }
+.card { @apply rounded-2xl border border-line bg-panel; }
+.input { @apply w-full rounded-xl border border-line bg-panel2 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition focus:border-accent/60 focus:ring-2 focus:ring-accent/25; }
+.label { @apply mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400; }
+.btn-focus { @apply outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-ink; }
+
+@keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes dashmove { to { stroke-dashoffset: -28; } }
+@keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes slide-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.anim-slide-in { animation: slide-in .45s ease both; }
+.live-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+.track-line { stroke-dasharray: 5 4; animation: dashmove 1.2s linear infinite; }
+
+input[type='range'] { accent-color: #2dd4bf; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #1e2c3a; border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

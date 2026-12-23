@@ -1,0 +1,21 @@
+[project]
+name = "trafficvision-ai"
+version = "0.1.0"
+description = "AI-powered real-time video intelligence and computer-vision platform"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = [".", "apps/api"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]  # line length is a guideline; formatter not enforced in CI
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI dependency injection idiom: Depends()/File() in parameter defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Query", "fastapi.Header"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

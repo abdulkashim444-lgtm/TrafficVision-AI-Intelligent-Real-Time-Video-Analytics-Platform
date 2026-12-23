@@ -1,0 +1,32 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app:/app/apps/api
+
+WORKDIR /app
+
+# OpenCV headless needs libGL-free runtime libs only (headless wheel).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libglib2.0-0 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY apps/api/requirements.txt apps/api/requirements-optional.txt ./apps/api/
+# Core + postgres/redis drivers for the compose stack. Ultralytics/YOLO is
+# intentionally NOT installed by default (large, GPU-oriented); add it in a
+# derived image if you want the optional YOLO model.
+RUN pip install --no-cache-dir -r apps/api/requirements.txt \
+    "psycopg[binary]>=3.2" "redis>=5.0"
+
+COPY ai ./ai
+COPY apps/api ./apps/api
+COPY scripts ./scripts
+
+RUN mkdir -p /app/data/uploads && useradd -m appuser && chown -R appuser /app
+USER appuser
+
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=5s --retries=5 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

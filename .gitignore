@@ -1,10 +1,41 @@
-node_modules/
-.venv/
-dist/
-.env
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
 .pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+.npm/
+*.tsbuildinfo
+
+# Environment / secrets — never commit
+.env
+.env.*
+!.env.example
+!apps/web/.env.example
+
+# Runtime data
+data/*.db
+data/*.db-journal
+data/uploads/
+data/reports/
 uploads/
 *.db
-.vercel/
+*.sqlite3
+*.log
+
+# Models (large binaries; download separately, see README)
+*.pt
+*.pth
+*.onnx
+ai/models/*
+!ai/models/.gitkeep
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
