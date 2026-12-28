@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button, Logo } from '../components/ui';
 import { useAuth } from '../lib/auth';
-import { api, ApiError, API_URL } from '../lib/api';
+import { api, ApiError, API_URL, SESSION_EXPIRED_MESSAGE, sessionExpiredStore } from '../lib/api';
 
 export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const { login, register, enterDemo } = useAuth();
@@ -13,15 +13,21 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [backendDown, setBackendDown] = useState(false);
+  const [ephemeralDemo, setEphemeralDemo] = useState(false);
+  const [sessionExpired] = useState<string | null>(() =>
+    mode === 'login' ? sessionExpiredStore.consume() : null);
+  const [loginFailed, setLoginFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    api.health().catch(() => { if (alive) setBackendDown(true); });
+    api.health()
+      .then(h => { if (alive && h.persistence === 'ephemeral-demo') setEphemeralDemo(true); })
+      .catch(() => { if (alive) setBackendDown(true); });
     return () => { alive = false; };
   }, []);
 
   async function submit(e: FormEvent) {
-    e.preventDefault(); setError(null);
+    e.preventDefault(); setError(null); setLoginFailed(false);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setError('Please enter a valid email address.'); return; }
     if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
     if (mode === 'register' && name.trim().length < 2) { setError('Please enter your name.'); return; }
@@ -32,7 +38,9 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       navigate('/app');
     } catch (err) {
       if (err instanceof ApiError && err.code === 'network_error') setBackendDown(true);
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      const raw = err instanceof Error ? err.message : 'Authentication failed.';
+      setError(/invalid or expired token/i.test(raw) ? SESSION_EXPIRED_MESSAGE : raw);
+      if (mode === 'login') setLoginFailed(true);
     } finally { setBusy(false); }
   }
 
@@ -45,6 +53,17 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           <p className="mt-1.5 text-sm text-slate-400">
             {mode === 'login' ? 'Sign in to your TrafficVision AI workspace.' : 'Start analyzing video in minutes. No GPU required.'}
           </p>
+          {sessionExpired && (
+            <div role="alert" className="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-4 text-sm text-amber-200">
+              <p className="font-semibold">{sessionExpired}</p>
+              <p className="mt-1 text-amber-200/80">Your previous session ended, so we signed you out. Sign in again to continue where you left off.</p>
+            </div>
+          )}
+          {ephemeralDemo && (
+            <div role="note" className="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-4 text-sm text-amber-200">
+              Demo workspace: accounts/data reset when the server redeploys. For a permanent account, database setup is needed.
+            </div>
+          )}
           {backendDown && (
             <div role="alert" className="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-4 text-sm text-amber-200">
               <p className="font-semibold">Backend unreachable</p>
@@ -64,7 +83,19 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             <div><label htmlFor="password" className="label">Password</label>
               <input id="password" type="password" className="input" autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password} onChange={e => setPassword(e.target.value)} placeholder="Minimum 8 characters" required /></div>
-            {error && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-300">{error}</p>}
+            {error && (
+              <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-300">
+                <p>{error}</p>
+                {loginFailed && (
+                  <p className="mt-1.5 text-red-300/80">
+                    Double-check your email and password. If you created this account earlier on the demo
+                    workspace, it may have been reset by a redeploy —{' '}
+                    <Link className="font-semibold text-accent hover:underline" to="/register">create an account</Link>{' '}
+                    again with the same email to continue.
+                  </p>
+                )}
+              </div>
+            )}
             <Button type="submit" className="w-full py-3" disabled={busy}>
               {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
             </Button>

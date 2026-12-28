@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -72,6 +72,17 @@ class AnalysisCreate(BaseModel):
     face_blur_enabled: bool = True
     ai_insights_enabled: bool = True
     zones: list[dict] = []
+
+
+class ChunkedUploadInit(BaseModel):
+    """POST /api/v1/videos/upload/init body.
+
+    ``size`` is the total file size in bytes (``size_bytes`` accepted as an
+    alias); ``content_type`` is optional and defaults from the extension.
+    """
+    filename: str = Field(min_length=1, max_length=512)
+    size: int = Field(gt=0, validation_alias=AliasChoices("size", "size_bytes"))
+    content_type: str | None = None
 
 
 class FromUrlIn(BaseModel):

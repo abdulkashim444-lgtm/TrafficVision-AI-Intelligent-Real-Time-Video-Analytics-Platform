@@ -1,4 +1,8 @@
-"""Uniform error format: {"error": {"code": str, "message": str}} everywhere."""
+"""Uniform error format: {"error": {"code": str, "message": str}} everywhere.
+
+An ApiError may carry optional machine-readable ``details`` (e.g.
+``missing_chunks`` for CHUNK_MISSING, ``hint`` for INVALID_CREDENTIALS);
+they are merged into the error object alongside code/message."""
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
@@ -8,15 +12,19 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 class ApiError(Exception):
-    def __init__(self, status_code: int, code: str, message: str):
+    def __init__(self, status_code: int, code: str, message: str,
+                 details: dict | None = None):
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.details = details or {}
 
 
-def error_response(status_code: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content={"error": {"code": code, "message": message}})
+def error_response(status_code: int, code: str, message: str,
+                   details: dict | None = None) -> JSONResponse:
+    error = {"code": code, "message": message, **(details or {})}
+    return JSONResponse(status_code=status_code, content={"error": error})
 
 
 _STATUS_CODES = {
@@ -29,7 +37,7 @@ _STATUS_CODES = {
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
-        return error_response(exc.status_code, exc.code, exc.message)
+        return error_response(exc.status_code, exc.code, exc.message, exc.details)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:

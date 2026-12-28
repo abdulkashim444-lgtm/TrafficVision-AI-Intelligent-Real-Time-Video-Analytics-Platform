@@ -100,6 +100,7 @@ def test_health(client):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "sqlite"
+    assert body["persistence"] == "ephemeral-demo"
     assert body["queue_mode"] == "in-process"
     assert body["storage"] == "local"
     assert "ai_available" in body
@@ -121,7 +122,8 @@ def test_register_login_me_and_errors(client):
     wrong = client.post("/api/v1/auth/login",
                         json={"email": "asha@example.com", "password": "wrong-password"})
     assert wrong.status_code == 401
-    assert set(wrong.json()["error"]) == {"code", "message"}
+    assert set(wrong.json()["error"]) == {"code", "message", "hint"}
+    assert wrong.json()["error"]["code"] == "INVALID_CREDENTIALS"
 
     ok = client.post("/api/v1/auth/login",
                      json={"email": "asha@example.com", "password": "password123"})
@@ -361,4 +363,4 @@ def test_websocket_rejects_bad_token(client):
     with client.websocket_connect(f"/ws/analyses/{created['id']}?token=bad") as ws:
         message = ws.receive_json()
         assert message["type"] == "error"
-        assert message["error"]["code"] == "UNAUTHORIZED"
+        assert message["error"]["code"] == "TOKEN_INVALID"

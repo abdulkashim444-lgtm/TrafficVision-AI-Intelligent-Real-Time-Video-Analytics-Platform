@@ -49,13 +49,14 @@ from ..schemas import (
     AnalysisCreate,
     ApiKeyCreate,
     AskIn,
+    ChunkedUploadInit,
     FromUrlIn,
     LoginIn,
     ProjectCreate,
     RegisterIn,
     ZoneIn,
 )
-from ..services import processing, reports
+from ..services import chunked_upload, processing, reports
 from ..services.gemini import GeminiInsights, sample_keyframes
 from ..services.security_checks import (
     UNSUPPORTED_URL_MESSAGE,
@@ -107,7 +108,13 @@ def authenticate(request: Request, token: str | None = None,
         with state.db.session() as session:
             user = session.get(User, payload.get("sub", ""))
             if user is None:
-                raise ApiError(401, "UNAUTHORIZED", "Invalid or expired token")
+                # Valid signature, unknown account: the classic ephemeral-demo
+                # reset (DB wiped on redeploy/recycle) or a deleted account.
+                raise ApiError(401, "TOKEN_INVALID",
+                               "Invalid token: this account no longer exists. "
+                               "If you registered on the demo deployment before a "
+                               "redeploy, your demo account may have reset — "
+                               "please sign up again.")
             _set_auth_method(request, "jwt")
             return _user_snapshot(user)
     raise ApiError(401, "UNAUTHORIZED", "Authentication required")
@@ -120,7 +127,8 @@ def get_current_user(request: Request,
     if authorization:
         scheme, _, value = authorization.partition(" ")
         if scheme.lower() != "bearer" or not value:
-            raise ApiError(401, "UNAUTHORIZED", "Invalid Authorization header")
+            raise ApiError(401, "TOKEN_INVALID",
+                           "Invalid Authorization header. Please log in again.")
         token = value
     return authenticate(request, token=token, api_key=x_api_key)
 
@@ -212,10 +220,26 @@ def detection_dict(d: Detection) -> dict:
 # --------------------------------------------------------------------------
 def _health_payload(state: Any) -> dict:
     available, models = processing.ai_status()
+    settings = state.settings
+    persistent = settings.is_persistent_db
     return {
-        "status": "ok", "version": state.settings.version,
+        "status": "ok", "version": settings.version,
         "ai_available": available, "models": models if available else None,
-        "database": state.settings.database_kind,
+        "database": settings.database_kind,
+        # "persistent" with a PostgreSQL DATABASE_URL (or TV_PERSISTENT_DB=1
+        # when the deployment persists the DB another way); otherwise the
+        # demo DB is ephemeral and accounts/data can reset on redeploy.
+        "persistence": "persistent" if persistent else "ephemeral-demo",
+        "persistence_note": (
+            "Accounts and data persist across redeploys."
+            if persistent else
+            "Demo database is ephemeral: accounts and data may reset on "
+            "redeploy or instance recycle. Set DATABASE_URL to PostgreSQL "
+            "for persistent accounts/data."),
+        "max_upload_size_mb": settings.max_upload_size_mb,
+        "max_chunked_upload_size_mb": settings.max_chunked_upload_size_mb_effective,
+        "upload_chunk_size_bytes": min(int(settings.upload_chunk_size_bytes),
+                                       chunked_upload.MAX_CHUNK_BYTES),
         "queue_mode": state.queue.mode, "storage": "local",
         "processing_mode": getattr(state.settings, "processing_mode", "async"),
         # Optional Gemini layer: status only, the key itself is never exposed.
@@ -271,7 +295,11 @@ async def login(request: Request, body: LoginIn) -> dict:
     with state.db.session() as session:
         user = session.scalar(select(User).where(User.email == body.email))
         if user is None or not verify_password(body.password, user.password_hash):
-            raise ApiError(401, "INVALID_CREDENTIALS", "Invalid email or password")
+            hint = ("If you registered on the demo deployment before a redeploy, "
+                    "your demo account may have reset — please sign up again.")
+            raise ApiError(401, "INVALID_CREDENTIALS",
+                           f"Invalid email or password. {hint}",
+                           details={"hint": hint})
         result = user_dict(user)
         user_id, email, role = user.id, user.email, user.role
     _audit(state, user_id, "auth.login", {"email": email})
@@ -328,8 +356,16 @@ async def upload_video(request: Request, file: UploadFile = File(...),
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
                 if size > state.settings.max_upload_bytes:
-                    raise ApiError(413, "FILE_TOO_LARGE",
-                                   f"Video exceeds {state.settings.max_upload_size_mb} MB limit")
+                    cap_mb = state.settings.max_chunked_upload_size_mb_effective
+                    raise ApiError(
+                        413, "FILE_TOO_LARGE",
+                        f"Video exceeds {state.settings.max_upload_size_mb} MB "
+                        f"single-request limit; use chunked upload "
+                        f"(POST /api/v1/videos/upload/init, up to {cap_mb:g} MB) "
+                        f"for larger files",
+                        details={"max_size_bytes": state.settings.max_upload_bytes,
+                                 "max_chunked_size_bytes":
+                                     state.settings.max_chunked_upload_bytes})
                 if len(head) < 16:
                     head += chunk[: 16 - len(head)]
                 fh.write(chunk)
@@ -339,15 +375,90 @@ async def upload_video(request: Request, file: UploadFile = File(...),
     except Exception:
         state.storage.delete(key)
         raise
-    meta = await asyncio.to_thread(processing.probe_video, path)
     content_type = file.content_type or mimetypes.guess_type(filename)[0] or f"video/{ext}"
-    with state.db.session() as session:
-        video = VideoSource(user_id=user.id, filename=filename, storage_key=key,
-                            size_bytes=size, content_type=content_type, **meta)
-        session.add(video)
-        session.commit()
-        result = video_dict(video)
+    result = await _create_video_record(state, user, filename, key, size, content_type, path)
     _audit(state, user.id, "video.upload", {"video_id": result["id"], "size_bytes": size})
+    return result
+
+
+async def _create_video_record(state: Any, user: User, filename: str, key: str,
+                               size: int, content_type: str, path: Path) -> dict:
+    """Probe an assembled/stored file and create its VideoSource row."""
+    meta = await asyncio.to_thread(processing.probe_video, path)
+    try:
+        with state.db.session() as session:
+            video = VideoSource(user_id=user.id, filename=filename, storage_key=key,
+                                size_bytes=size, content_type=content_type, **meta)
+            session.add(video)
+            session.commit()
+            return video_dict(video)
+    except Exception:
+        state.storage.delete(key)
+        raise
+
+
+# --------------------------------------------------------------------------
+# Chunked upload (for files larger than one request body allows, e.g. the
+# ~4.5 MB Vercel limit). Contract:
+#   POST /api/v1/videos/upload/init      {filename, size, content_type?}
+#       -> 201 {upload_id, chunk_size, total_chunks, size, size_bytes,
+#               content_type, max_chunk_size, max_size_bytes,
+#               received_chunks: [], missing_chunks: [0..n-1], complete}
+#   POST /api/v1/videos/upload/{id}/chunk?index=N
+#       raw bytes (Content-Type: application/octet-stream) OR multipart
+#       form with the chunk in a "file"/"chunk" field; each chunk is
+#       exactly chunk_size bytes except the last (the remainder), <= 3 MiB.
+#       -> 200 {upload_id, index, received_bytes, received_chunks,
+#               missing_chunks, total_chunks, complete}
+#   POST /api/v1/videos/upload/{id}/complete   (no body)
+#       -> 201 same video object as POST /api/v1/videos, or
+#          409 {error: {code: "CHUNK_MISSING", missing_chunks: [...]}} --
+#          upload those indexes and call complete again.
+# All three require the same auth as POST /api/v1/videos.
+# --------------------------------------------------------------------------
+@router.post("/api/v1/videos/upload/init", status_code=201)
+async def chunked_upload_init(request: Request, body: ChunkedUploadInit,
+                              user: User = Depends(get_current_user)) -> dict:
+    return chunked_upload.init_upload(request.app.state, user, body.filename,
+                                      body.size, body.content_type)
+
+
+@router.post("/api/v1/videos/upload/{upload_id}/chunk")
+async def chunked_upload_chunk(request: Request, upload_id: str,
+                               index: int = Query(ge=0),
+                               user: User = Depends(get_current_user)) -> dict:
+    content_type = request.headers.get("content-type", "").lower()
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file") or form.get("chunk")
+        if upload is None:  # accept the first file field, whatever its name
+            upload = next((v for v in form.values() if hasattr(v, "read")), None)
+        if upload is None:
+            raise ApiError(400, "CHUNK_MISSING_BODY",
+                           "Multipart chunk upload needs a 'file' (or 'chunk') field")
+        data = await upload.read(chunked_upload.MAX_CHUNK_BYTES + 1)
+    else:
+        data = b""
+        async for block in request.stream():
+            data += block
+            if len(data) > chunked_upload.MAX_CHUNK_BYTES:
+                break  # save_chunk raises CHUNK_TOO_LARGE; stop buffering
+    return chunked_upload.save_chunk(request.app.state, user, upload_id, index, data)
+
+
+@router.post("/api/v1/videos/upload/{upload_id}/complete", status_code=201)
+async def chunked_upload_complete(request: Request, upload_id: str,
+                                  user: User = Depends(get_current_user)) -> dict:
+    state = request.app.state
+    assembled = await asyncio.to_thread(
+        chunked_upload.assemble_upload, state, user, upload_id)
+    meta = assembled["meta"]
+    result = await _create_video_record(
+        state, user, meta["filename"], assembled["storage_key"],
+        assembled["size_bytes"], meta["content_type"], assembled["path"])
+    _audit(state, user.id, "video.upload",
+           {"video_id": result["id"], "size_bytes": assembled["size_bytes"],
+            "chunked": True, "chunks": meta["total_chunks"]})
     return result
 
 

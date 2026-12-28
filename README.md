@@ -226,13 +226,17 @@ trafficvision-ai/
 ## API (summary)
 
 Base: `http://localhost:8000` · Interactive docs: `/docs` (OpenAPI) ·
-Errors always `{"error": {"code": "...", "message": "..."}}`.
+Errors always `{"error": {"code": "...", "message": "..."}}` (some errors
+add machine-readable fields, e.g. `missing_chunks`, `hint`).
 
 | Method | Endpoint | Notes |
 |---|---|---|
-| GET | `/health` | status, model availability, Gemini Connected/Not configured |
-| POST | `/api/v1/auth/register` · `/login` · GET `/me` | bcrypt + JWT |
-| POST | `/api/v1/videos` | multipart upload, validated |
+| GET | `/health` | status, model availability, Gemini Connected/Not configured, `persistence`: `persistent` \| `ephemeral-demo`, upload limits |
+| POST | `/api/v1/auth/register` · `/login` · GET `/me` | bcrypt + JWT; login failure is generic (`INVALID_CREDENTIALS` + demo-reset hint), token failures are `TOKEN_EXPIRED` / `TOKEN_INVALID` |
+| POST | `/api/v1/videos` | single-request multipart upload, validated (`MAX_UPLOAD_SIZE_MB`; 4 MB on Vercel) |
+| POST | `/api/v1/videos/upload/init` | chunked upload start: `{filename, size, content_type?}` → `{upload_id, chunk_size, total_chunks, ...}` |
+| POST | `/api/v1/videos/upload/{id}/chunk?index=N` | one chunk: raw bytes or multipart `file` field; exactly `chunk_size` bytes except the last, ≤ 3 MiB |
+| POST | `/api/v1/videos/upload/{id}/complete` | assemble + create video (same response as `POST /videos`); `409 CHUNK_MISSING` with `missing_chunks` if incomplete — upload those indexes and retry |
 | POST | `/api/v1/videos/from-url` | SSRF-guarded direct-video download |
 | GET/DELETE | `/api/v1/videos/{id}` · GET `/{id}/stream?token=` | owner only |
 | POST/GET | `/api/v1/analyses` | create/list (paginated, status filter) |
@@ -252,7 +256,12 @@ Errors always `{"error": {"code": "...", "message": "..."}}`.
 All variables are documented in [`.env.example`](.env.example). The only
 ones you might set locally: `SECRET_KEY` (production), `GEMINI_API_KEY`
 (optional), `MODEL_PATH` (optional YOLO), `DATABASE_URL` (optional
-PostgreSQL). Everything else has a working default.
+PostgreSQL — a provider URL such as `postgres://...` can be pasted verbatim;
+it is normalised to the bundled psycopg driver). Upload caps:
+`MAX_UPLOAD_SIZE_MB` is the single-request cap, while chunked uploads accept
+up to `MAX_CHUNKED_UPLOAD_SIZE_MB` (default 50, never below the
+single-request cap) in `UPLOAD_CHUNK_SIZE_BYTES` chunks (default 2 MiB).
+Everything else has a working default.
 
 ## Testing
 
@@ -305,12 +314,26 @@ server-side).
 
 Serverless adaptations — honest limitations of the hosted demo:
 
-- **Ephemeral storage:** SQLite and uploads live under `/tmp`; data can
-  reset when the function instance recycles. Use Docker/PostgreSQL for
-  persistent deployments.
-- **Upload cap ~4 MB** (`MAX_UPLOAD_SIZE_MB=4`): Vercel request bodies
-  are limited to ~4.5 MB. Larger videos: run locally/Docker, or use a
-  direct video URL.
+- **Ephemeral demo database (unless `DATABASE_URL` is set):** by default
+  SQLite and uploads live under `/tmp`; accounts and data can reset on
+  redeploy or when the function instance recycles, so a previously
+  registered demo account may suddenly fail login (the login error says so
+  and asks you to sign up again). `GET /health` reports
+  `"persistence": "ephemeral-demo"` in this mode. For persistent
+  accounts/data set `DATABASE_URL` to PostgreSQL (e.g. Neon/Supabase —
+  prefer the provider's pooled connection string; `postgres://` URLs are
+  accepted verbatim), after which `/health` reports
+  `"persistence": "persistent"`. Uploaded video files still live on the
+  ephemeral local disk either way.
+- **Uploads:** a single request is capped at ~4 MB
+  (`MAX_UPLOAD_SIZE_MB=4`) because Vercel request bodies are limited to
+  ~4.5 MB. Larger videos use the chunked-upload endpoints
+  (`/api/v1/videos/upload/init` → `.../chunk?index=N` → `.../complete`,
+  2 MiB chunks) up to a **50 MB total cap**
+  (`MAX_CHUNKED_UPLOAD_SIZE_MB`). Chunks are stored under `/tmp` too, so an
+  upload must be completed promptly; if the instance recycles mid-upload
+  the API returns `404 UPLOAD_NOT_FOUND` and the client restarts it.
+  Local/Docker runs keep the larger single-request default (200 MB).
 - **Synchronous processing** (`PROCESSING_MODE=sync`, `MAX_FRAMES=300`):
   background threads do not survive serverless responses, so
   start-analysis runs inline (function `maxDuration` 60s) and returns

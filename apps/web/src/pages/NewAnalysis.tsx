@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Button, Card, DemoBadge, PageHeader, ProgressBar, Tabs, Toggle } from '../components/ui';
-import { api } from '../lib/api';
+import { api, ApiError, shouldUseChunkedUpload } from '../lib/api';
 import { prefsStore, useAuth } from '../lib/auth';
 import { fmtBytes, fmtDuration } from '../lib/format';
 import type { AnalysisMode, ModelKind } from '../lib/types';
@@ -50,6 +50,7 @@ export default function NewAnalysis() {
   const [faceBlur, setFaceBlur] = useState(prefs.faceBlur);
   const [aiInsights, setAiInsights] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -62,7 +63,7 @@ export default function NewAnalysis() {
   useEffect(() => () => { camStream.current?.getTracks().forEach(t => t.stop()); }, []);
 
   function acceptFile(f: File | undefined) {
-    setError(null); setProbe({});
+    setError(null); setTooLarge(false); setProbe({});
     if (!f) return;
     const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
     if (!VIDEO_EXT.includes(ext)) { setError(`Unsupported format ".${ext}". Please choose an MP4, WebM, MOV or AVI file.`); return; }
@@ -98,7 +99,7 @@ export default function NewAnalysis() {
   }
 
   async function submit() {
-    setError(null);
+    setError(null); setTooLarge(false);
     const analysisName = name.trim() || `${MODES.find(m => m.id === mode)?.label} analysis`;
     if (tab === 'url') { const e = validateVideoUrl(url); if (e) { setError(e); return; } }
     if (tab === 'upload' && !file) { setError('Please choose a video file to upload.'); return; }
@@ -123,6 +124,7 @@ export default function NewAnalysis() {
       await api.startAnalysis(analysis.id).catch(() => undefined);
       navigate(`/app/live/${analysis.id}`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 413) setTooLarge(true);
       setError(err instanceof Error ? err.message : 'Could not create the analysis.');
     } finally { setBusy(false); setUploadPct(null); }
   }
@@ -160,6 +162,12 @@ export default function NewAnalysis() {
                   <div><dt className="text-xs text-slate-500">Resolution</dt><dd className="font-medium">{probe.width ? `${probe.width}×${probe.height}` : '—'}</dd></div>
                   <div><dt className="text-xs text-slate-500">Type</dt><dd className="font-medium">{file.type || 'video'}</dd></div>
                 </dl>
+              )}
+              {file && shouldUseChunkedUpload(file.size) && (
+                <p className="mt-3 text-xs text-slate-500">
+                  Large file ({fmtBytes(file.size)}) — it will upload in parts automatically, so it is not
+                  blocked by the server's single-request size limit.
+                </p>
               )}
             </div>
           )}
@@ -261,8 +269,17 @@ export default function NewAnalysis() {
         </div>
       </Card>
 
-      {error && <p role="alert" className="mt-5 rounded-xl border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-300">{error}</p>}
-      {uploadPct !== null && <div className="mt-5"><ProgressBar value={uploadPct} label="Uploading video" /></div>}
+      {error && (
+        <div role="alert" className="mt-5 rounded-xl border border-red-500/30 bg-red-500/[0.07] px-4 py-3 text-sm text-red-300">
+          <p>{error}</p>
+          {tooLarge && (
+            <Link to="/guest" className="btn-focus mt-3 inline-block rounded-xl bg-accent px-4 py-2 font-semibold text-black transition hover:opacity-90">
+              Use Guest Mode (no size limit)
+            </Link>
+          )}
+        </div>
+      )}
+      {uploadPct !== null && <div className="mt-5"><ProgressBar value={uploadPct} label={uploadPct >= 100 ? 'Upload complete' : 'Uploading video'} /></div>}
       <div className="mt-6 flex flex-wrap items-center gap-3">
         <Button className="px-7 py-3.5 text-base" disabled={busy} onClick={submit}>
           {busy ? 'Starting…' : demo || tab === 'demo' || model === 'demo' ? 'Open Live Demo →' : 'Start Analysis →'}

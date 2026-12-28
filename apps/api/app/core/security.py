@@ -33,10 +33,20 @@ def create_access_token(settings: Settings, user_id: str, email: str, role: str)
 
 
 def decode_access_token(settings: Settings, token: str) -> dict:
+    """Decode a JWT, distinguishing expiry from other invalidity.
+
+    Clients should treat both as "log in again"; TOKEN_EXPIRED is the normal
+    session-timeout path, TOKEN_INVALID covers malformed/tampered tokens and
+    tokens signed with a different SECRET_KEY.
+    """
     try:
         return jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+    except jwt.ExpiredSignatureError:
+        raise ApiError(401, "TOKEN_EXPIRED",
+                       "Your session has expired. Please log in again.") from None
     except jwt.PyJWTError:
-        raise ApiError(401, "UNAUTHORIZED", "Invalid or expired token") from None
+        raise ApiError(401, "TOKEN_INVALID",
+                       "Invalid token. Please log in again.") from None
 
 
 def generate_api_key() -> tuple[str, str, str]:

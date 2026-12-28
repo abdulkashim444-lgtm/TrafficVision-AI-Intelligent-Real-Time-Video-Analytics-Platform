@@ -2,7 +2,7 @@ export type Role = string;
 export interface User { id: string; email: string; name: string; role: Role }
 export interface AuthResponse { access_token: string; token_type: string; user: User }
 export interface GeminiStatus { configured: boolean; status: string; model?: string; note?: string }
-export interface Health { status: string; version?: string; ai_available?: boolean; models?: unknown; database?: unknown; queue_mode?: string; storage?: unknown; gemini?: GeminiStatus; [k: string]: unknown }
+export interface Health { status: string; version?: string; ai_available?: boolean; models?: unknown; database?: unknown; queue_mode?: string; storage?: unknown; gemini?: GeminiStatus; persistence?: 'persistent' | 'ephemeral-demo' | string; [k: string]: unknown }
 export interface AiInsights {
   source: 'gemini' | 'fallback' | string; model?: string | null; is_estimate?: boolean;
   label?: string; scene_summary: string;
