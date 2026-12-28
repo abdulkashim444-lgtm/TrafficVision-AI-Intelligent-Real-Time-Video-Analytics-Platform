@@ -3,8 +3,9 @@ import { Link } from 'react-router-dom';
 import { Button, Logo } from '../components/ui';
 import { downloadBlob, fmtBytes, fmtClock } from '../lib/format';
 import {
-  DEFAULT_CALIBRATION, GuestTracker, VEHICLE_CLASSES, averageSpeedKmh, countByClass,
-  trackLabel, type Calibration, type RawDetection, type Track,
+  DEFAULT_CALIBRATION, GuestTracker, SPEED_LIMIT_ZONES, VEHICLE_CLASSES, averageSpeedKmh,
+  classifySpeed, countByClass, overspeedTracks, trackLabel,
+  type Calibration, type RawDetection, type Track,
 } from '../lib/guest/tracker';
 
 type ModelState = 'idle' | 'loading' | 'ready' | 'error';
@@ -39,6 +40,13 @@ export default function Guest() {
   const [lineB, setLineB] = useState(DEFAULT_CALIBRATION.lineBFrac);
   const [distance, setDistance] = useState(DEFAULT_CALIBRATION.distanceMeters);
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
+  const [zone, setZone] = useState<'city' | 'highway' | 'custom'>('city');
+  const [customLimit, setCustomLimit] = useState(50);
+  const speedLimit = zone === 'custom'
+    ? Math.max(1, customLimit || 1)
+    : SPEED_LIMIT_ZONES.find(z => z.id === zone)!.limitKmh;
+  const speedLimitRef = useRef(speedLimit);
+  speedLimitRef.current = speedLimit;
   const [dragLine, setDragLine] = useState<'A' | 'B' | null>(null);
 
   const calibRef = useRef<Calibration>({ ...DEFAULT_CALIBRATION, frameHeight: 720 });
@@ -63,6 +71,8 @@ export default function Guest() {
   }, []);
 
   useEffect(() => { void loadModel(); }, [loadModel]);
+  // Recolour boxes immediately when the limit changes (even while paused).
+  useEffect(() => { if (!playing) draw(stats.active); }, [speedLimit]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { cancelAnimationFrame(loopRef.current); if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
 
   const draw = useCallback((active: Track[]) => {
@@ -96,14 +106,15 @@ export default function Guest() {
 
     for (const track of active) {
       const [x, y, w, h] = track.bbox;
-      ctx.strokeStyle = '#22c55e';
+      const status = classifySpeed(track.speedKmh, speedLimitRef.current).status;
+      ctx.strokeStyle = status === 'overspeed' ? '#ef4444' : status === 'within-limit' ? '#22c55e' : '#94a3b8';
       ctx.lineWidth = Math.max(2, W / 420);
       ctx.strokeRect(x, y, w, h);
-      const label = trackLabel(track);
+      const label = trackLabel(track, speedLimitRef.current);
       ctx.font = `600 ${fontPx}px system-ui, sans-serif`;
       const tw = ctx.measureText(label).width + 12;
       const ly = Math.max(0, y - fontPx - 8);
-      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.fillStyle = status === 'overspeed' ? 'rgba(185,28,28,0.92)' : 'rgba(0,0,0,0.72)';
       ctx.fillRect(x, ly, tw, fontPx + 8);
       ctx.fillStyle = '#ffffff';
       ctx.fillText(label, x + 6, ly + fontPx + 1);
@@ -166,13 +177,19 @@ export default function Guest() {
     const rows = stats.all.map(t => ({
       id: t.id, class: t.className, confidence: Number(t.confidence.toFixed(2)),
       estimated_speed_kmh: t.speedKmh !== null ? Math.round(t.speedKmh) : null,
+      speed_limit_kmh: speedLimit,
+      overspeed: classifySpeed(t.speedKmh, speedLimit).status === 'overspeed',
+      excess_kmh: (() => { const e = classifySpeed(t.speedKmh, speedLimit).excessKmh; return e === null ? null : Math.round(e); })(),
       speed_source: t.speedSource, direction: t.direction,
       first_seen_s: Number(t.firstSeen.toFixed(1)), last_seen_s: Number(t.lastSeen.toFixed(1)),
     }));
     const meta = {
       guest_mode: true, processed_in_browser: true, uploaded_to_server: false,
       model: 'COCO-SSD (lite_mobilenet_v2) via TensorFlow.js',
-      speed_note: `Estimated speed only — calibrated on ${distance} m between counting lines; not enforcement-grade.`,
+      speed_note: `Estimated speed only — calibrated on ${distance} m between counting lines; not enforcement-grade. Overspeed means estimated above the selected ${speedLimit} km/h limit; indicative only, not for challan/enforcement.`,
+      speed_limit_kmh: speedLimit,
+      speed_limit_zone: zone,
+      overspeed_count: overspeedTracks(stats.all, speedLimit).length,
       counts: countByClass(stats.all), northbound: stats.northbound, southbound: stats.southbound,
       calibration: { line_a_frac: lineA, line_b_frac: lineB, distance_meters: distance },
     };
@@ -180,8 +197,8 @@ export default function Guest() {
       downloadBlob(new Blob([JSON.stringify({ ...meta, vehicles: rows }, null, 2)], { type: 'application/json' }),
         'trafficvision-guest-results.json');
     } else {
-      const head = 'id,class,confidence,estimated_speed_kmh,speed_source,direction,first_seen_s,last_seen_s';
-      const body = rows.map(r => [r.id, r.class, r.confidence, r.estimated_speed_kmh ?? '', r.speed_source ?? '', r.direction, r.first_seen_s, r.last_seen_s].join(','));
+      const head = 'id,class,confidence,estimated_speed_kmh,speed_limit_kmh,overspeed,excess_kmh,speed_source,direction,first_seen_s,last_seen_s';
+      const body = rows.map(r => [r.id, r.class, r.confidence, r.estimated_speed_kmh ?? '', r.speed_limit_kmh, r.overspeed, r.excess_kmh ?? '', r.speed_source ?? '', r.direction, r.first_seen_s, r.last_seen_s].join(','));
       downloadBlob(new Blob([[head, ...body].join('\n')], { type: 'text/csv' }), 'trafficvision-guest-results.csv');
     }
   };
@@ -206,6 +223,7 @@ export default function Guest() {
 
   const counts = countByClass(stats.all);
   const avgSpeed = averageSpeedKmh(stats.all);
+  const overspeed = overspeedTracks(stats.all, speedLimit);
 
   return (
     <div className="min-h-screen">
@@ -302,7 +320,9 @@ export default function Guest() {
             <p className="mt-3 text-xs leading-relaxed text-slate-500">
               Speed is an <strong>estimate</strong> based on your calibration below (assumed{' '}
               {distance} m between the yellow lines) — it depends on camera angle and calibration
-              accuracy and is not enforcement-grade. License-plate reading is intentionally not
+              accuracy and is not enforcement-grade. A red OVERSPEED box only means the
+              <em> estimated</em> speed is above your selected {speedLimit} km/h limit — indicative,
+              not a challan. License-plate reading is intentionally not
               included (unreliable from typical footage, and a privacy risk). Drag the yellow
               lines on the video to match your road.
             </p>
@@ -330,6 +350,55 @@ export default function Guest() {
                   </li>
                 ))}
               </ul>
+            </section>
+
+            <section className="card space-y-3 p-5" aria-label="Speed limit zone">
+              <h2 className="font-bold">Speed limit zone</h2>
+              <div className="grid grid-cols-3 gap-2" role="group" aria-label="Choose speed limit">
+                {SPEED_LIMIT_ZONES.map(z => (
+                  <button key={z.id} type="button" onClick={() => setZone(z.id)}
+                    aria-pressed={zone === z.id}
+                    className={`btn-focus rounded-xl border px-2 py-2 text-sm ${zone === z.id ? 'border-red-400 bg-red-400/15 font-bold text-red-200' : 'border-line text-slate-300 hover:text-accent'}`}>
+                    {z.label}<br /><span className="font-mono">{z.limitKmh} km/h</span>
+                  </button>
+                ))}
+                <button type="button" onClick={() => setZone('custom')} aria-pressed={zone === 'custom'}
+                  className={`btn-focus rounded-xl border px-2 py-2 text-sm ${zone === 'custom' ? 'border-red-400 bg-red-400/15 font-bold text-red-200' : 'border-line text-slate-300 hover:text-accent'}`}>
+                  Custom<br /><span className="font-mono">{customLimit} km/h</span>
+                </button>
+              </div>
+              {zone === 'custom' && (
+                <label className="block text-sm">
+                  <span className="text-slate-300">Custom limit (km/h)</span>
+                  <input type="number" min={1} max={200} value={customLimit}
+                    onChange={e => setCustomLimit(Math.max(1, Number(e.target.value) || 1))}
+                    className="btn-focus mt-1 w-full rounded-xl border border-line bg-panel2 px-3 py-2" />
+                </label>
+              )}
+              <p className="text-sm text-slate-300">
+                Selected limit: <strong className="text-red-300">{speedLimit} km/h</strong> —
+                vehicles estimated above it get a red <strong>OVERSPEED</strong> box.
+              </p>
+              <div className="border-t border-line pt-3">
+                <h3 className="text-sm font-bold text-red-300">
+                  Overspeed (estimated): {overspeed.length}
+                </h3>
+                {overspeed.length === 0 ? (
+                  <p className="mt-1 text-xs text-slate-500">No vehicle estimated above {speedLimit} km/h yet.</p>
+                ) : (
+                  <ul className="mt-2 space-y-1.5 text-sm">
+                    {[...overspeed].reverse().slice(0, 20).map(tr => (
+                      <li key={tr.id} className="flex justify-between gap-2 text-red-200">
+                        <span className="capitalize">ID {tr.id} · {tr.className}</span>
+                        <span className="font-mono">~{Math.round(tr.speedKmh!)} km/h (+{Math.round(classifySpeed(tr.speedKmh, speedLimit).excessKmh!)})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-2 text-xs text-slate-500">
+                  Indicative only — depends on calibration distance; not enforcement/challan grade.
+                </p>
+              </div>
             </section>
 
             <section className="card space-y-4 p-5" aria-label="Calibration">
@@ -376,17 +445,25 @@ export default function Guest() {
                 <tr className="border-b border-line text-[11px] uppercase tracking-widest text-slate-400">
                   <th className="py-2 pr-3">ID</th><th className="py-2 pr-3">Vehicle</th>
                   <th className="py-2 pr-3">Confidence</th><th className="py-2 pr-3">Est. speed</th>
+                  <th className="py-2 pr-3">Limit {speedLimit} km/h</th>
                   <th className="py-2 pr-3">Direction</th><th className="py-2">First seen</th>
                 </tr>
               </thead>
               <tbody>
                 {[...stats.all].reverse().slice(0, 60).map(t => (
-                  <tr key={t.id} className="border-b border-line/50">
+                  <tr key={t.id} className={`border-b border-line/50 ${classifySpeed(t.speedKmh, speedLimit).status === 'overspeed' ? 'bg-red-500/10 text-red-200' : ''}`}>
                     <td className="py-2 pr-3 font-mono">ID {t.id}</td>
                     <td className="py-2 pr-3 capitalize">{t.className}</td>
                     <td className="py-2 pr-3 font-mono">{t.confidence.toFixed(2)}</td>
                     <td className="py-2 pr-3 font-mono">
                       {t.speedKmh !== null && t.speedKmh > 1 ? `~${Math.round(t.speedKmh)} km/h` : '—'}
+                    </td>
+                    <td className="py-2 pr-3">
+                      {classifySpeed(t.speedKmh, speedLimit).status === 'overspeed'
+                        ? <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-xs font-bold text-red-300">OVERSPEED +{Math.round(classifySpeed(t.speedKmh, speedLimit).excessKmh!)}</span>
+                        : classifySpeed(t.speedKmh, speedLimit).status === 'within-limit'
+                          ? <span className="text-emerald-300">Within limit</span>
+                          : <span className="text-slate-500">—</span>}
                     </td>
                     <td className="py-2 pr-3 capitalize">{t.direction}</td>
                     <td className="py-2 font-mono">{fmtClock(t.firstSeen)}</td>

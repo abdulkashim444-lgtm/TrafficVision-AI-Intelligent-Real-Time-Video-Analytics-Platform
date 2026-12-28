@@ -280,10 +280,44 @@ export function averageSpeedKmh(tracks: Track[]): number | null {
   return speeds.reduce((a, b) => a + b, 0) / speeds.length;
 }
 
-/** Reference-style label: "ID 32 | car 0.54 · 62 km/h" */
-export function trackLabel(track: Track): string {
+/** Reference-style label: "ID 32 | car 0.54 · 62 km/h", plus "· OVERSPEED" over the limit. */
+export function trackLabel(track: Track, limitKmh?: number): string {
   const base = `ID ${track.id} | ${track.className} ${track.confidence.toFixed(2)}`;
-  return track.speedKmh !== null && track.speedKmh > 1
-    ? `${base} · ${Math.round(track.speedKmh)} km/h`
-    : base;
+  if (track.speedKmh === null || track.speedKmh <= 1) return base;
+  const withSpeed = `${base} · ${Math.round(track.speedKmh)} km/h`;
+  return limitKmh !== undefined && classifySpeed(track.speedKmh, limitKmh).status === 'overspeed'
+    ? `${withSpeed} · OVERSPEED`
+    : withSpeed;
+}
+
+/** Selectable speed-limit zones (km/h). Custom limit is user-entered. */
+export const SPEED_LIMIT_ZONES = [
+  { id: 'city', label: 'City traffic', limitKmh: 40 },
+  { id: 'highway', label: 'Highway', limitKmh: 80 },
+] as const;
+
+export type SpeedStatus = 'overspeed' | 'within-limit' | 'unknown';
+
+export interface OverspeedInfo {
+  status: SpeedStatus;
+  /** km/h above the limit, 0 when within limit, null when speed unknown. */
+  excessKmh: number | null;
+}
+
+/**
+ * Classify an ESTIMATED speed against a limit. Overspeed here means
+ * "estimated above the limit" — indicative only, never enforcement-grade,
+ * because the speed itself depends on user calibration.
+ */
+export function classifySpeed(speedKmh: number | null, limitKmh: number): OverspeedInfo {
+  if (speedKmh === null || speedKmh <= 1 || !(limitKmh > 0)) {
+    return { status: 'unknown', excessKmh: null };
+  }
+  return speedKmh > limitKmh
+    ? { status: 'overspeed', excessKmh: speedKmh - limitKmh }
+    : { status: 'within-limit', excessKmh: 0 };
+}
+
+export function overspeedTracks(tracks: Track[], limitKmh: number): Track[] {
+  return tracks.filter(t => classifySpeed(t.speedKmh, limitKmh).status === 'overspeed');
 }

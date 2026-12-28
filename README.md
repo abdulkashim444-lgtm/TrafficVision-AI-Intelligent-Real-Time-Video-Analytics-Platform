@@ -41,7 +41,20 @@ distance ÷ crossing time; before that, a pixels-per-meter estimate from the
 same calibration is shown. **This is an estimate, not a measurement** — it
 depends on camera angle, perspective and how accurately you set the
 distance, and it is labelled as an estimate in the UI and exports. It is not
-suitable for enforcement. The logged-in pipeline emits the same kind of
+suitable for enforcement.
+
+### Speed-limit zones + overspeed alert (Guest Mode)
+
+Pick a zone — **City traffic 40 km/h**, **Highway 80 km/h**, or a custom
+limit. A vehicle whose *estimated* speed is above the selected limit gets a
+**red box labelled OVERSPEED** (green = within limit, grey = no speed yet),
+appears in the overspeed panel (ID, class, estimated speed, excess), is
+highlighted in the vehicle table, and exports with `speed_limit_kmh`,
+`overspeed` and `excess_kmh` fields. Because the speed is a calibration-based
+estimate, overspeed here is **indicative only — not challan/enforcement
+grade**. Set the line distance accurately before trusting any reading.
+
+The logged-in pipeline emits the same kind of
 estimate as `speed_kmh` (with `speed_is_estimate: true`) using a default
 calibration of 25 m across 30% of frame height.
 

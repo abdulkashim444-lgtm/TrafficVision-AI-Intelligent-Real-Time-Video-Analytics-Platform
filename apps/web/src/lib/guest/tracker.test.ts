@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   GuestTracker, averageSpeedKmh, countByClass, estimateSpeedKmh, iou,
-  lineCrossingSpeedKmh, trackLabel, type Calibration, type RawDetection,
+  classifySpeed, lineCrossingSpeedKmh, overspeedTracks, trackLabel,
+  type Calibration, type RawDetection, type Track,
 } from './tracker';
 
 // Frame 1000px tall, lines at 350px and 650px => 300px apart = 25 m.
@@ -108,5 +109,38 @@ describe('GuestTracker', () => {
     const avg = averageSpeedKmh(result.all);
     expect(avg).not.toBeNull();
     expect(avg!).toBeGreaterThan(10);
+  });
+});
+
+describe('speed limit / overspeed classification', () => {
+  it('flags estimated speed above the city limit with excess', () => {
+    expect(classifySpeed(62, 40)).toEqual({ status: 'overspeed', excessKmh: 22 });
+  });
+  it('same speed is within the highway limit', () => {
+    expect(classifySpeed(62, 80)).toEqual({ status: 'within-limit', excessKmh: 0 });
+  });
+  it('exactly at the limit is not overspeed', () => {
+    expect(classifySpeed(40, 40).status).toBe('within-limit');
+    expect(classifySpeed(80, 80).status).toBe('within-limit');
+  });
+  it('unknown speed stays neutral', () => {
+    expect(classifySpeed(null, 40)).toEqual({ status: 'unknown', excessKmh: null });
+    expect(classifySpeed(0, 40).status).toBe('unknown');
+  });
+  it('label adds OVERSPEED only over the limit', () => {
+    const tracker = new GuestTracker();
+    tracker.update([carAt(200)], 0, CAL);
+    const result = tracker.update([carAt(260)], 0.25, CAL);
+    const speed = result.active[0].speedKmh!;
+    expect(speed).toBeGreaterThan(40);
+    expect(trackLabel(result.active[0], 40)).toContain('OVERSPEED');
+    expect(trackLabel(result.active[0], 200)).not.toContain('OVERSPEED');
+    expect(trackLabel(result.active[0])).not.toContain('OVERSPEED');
+  });
+  it('overspeedTracks filters only over-limit vehicles', () => {
+    const mk = (id: number, speedKmh: number | null) => ({ id, speedKmh }) as Track;
+    const tracks = [mk(1, 62), mk(2, 35), mk(3, null), mk(4, 95)];
+    expect(overspeedTracks(tracks, 40).map(t => t.id)).toEqual([1, 4]);
+    expect(overspeedTracks(tracks, 80).map(t => t.id)).toEqual([4]);
   });
 });
