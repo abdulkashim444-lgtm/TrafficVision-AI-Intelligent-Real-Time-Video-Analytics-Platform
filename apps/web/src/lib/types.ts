@@ -34,7 +34,7 @@ export interface Analysis {
   duration_seconds?: number; [k: string]: unknown;
 }
 export interface BBox { x: number; y: number; width: number; height: number }
-export interface Detection { class: string; confidence: number; bbox: BBox; track_id?: number | string; timestamp?: number | string; frame_index?: number; speed_kmh?: number | null }
+export interface Detection { class: string; confidence: number; bbox: BBox; track_id?: number | string; timestamp?: number | string; frame_index?: number; speed_kmh?: number | null; overspeed?: boolean }
 export interface AlertItem {
   id?: string; type: string; severity: 'low' | 'medium' | 'high' | 'critical' | string;
   timestamp?: string | number; zone?: string; message?: string; reason?: string;

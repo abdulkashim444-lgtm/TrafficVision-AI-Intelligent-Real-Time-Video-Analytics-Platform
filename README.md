@@ -43,7 +43,20 @@ depends on camera angle, perspective and how accurately you set the
 distance, and it is labelled as an estimate in the UI and exports. It is not
 suitable for enforcement.
 
-### Speed-limit zones + overspeed alert (Guest Mode)
+### Speed-limit zones + overspeed alert (Guest + logged-in live view)
+
+The logged-in analysis/live view now runs the same per-vehicle detection
+in the browser: **COCO-SSD (`mobilenet_v2`, TensorFlow.js)** with alternating
+full-frame and 2x2 tiled inference (tiles make small/distant bikes and cars
+detectable in dense scenes), NMS merging, stable tracking IDs, estimated
+speed per vehicle, and the speed-limit zone selector below. This replaced
+relying on the backend OpenCV motion overlay in the live view, which merged
+dense traffic into a few huge blobs. The backend still produces the stored
+analysis, summary, alerts and Gemini insights; the live overlay toggle can
+switch back to the backend motion overlay. Honest limits: COCO-SSD is a
+small browser model — very small, occluded or distant vehicles in dense
+traffic can still be missed or misclassified, and speed remains a
+calibration-based estimate.
 
 Pick a zone — **City traffic 40 km/h**, **Highway 80 km/h**, or a custom
 limit. A vehicle whose *estimated* speed is above the selected limit gets a
@@ -151,7 +164,7 @@ docker compose up --build
 | Capability | Status |
 |---|---|
 | Guest mode (`/guest`): no-login, in-browser COCO-SSD detection, ID/class/confidence/speed overlay, northbound/southbound counting lines, vehicle table + JSON/CSV export; video never leaves the device | ✅ Live |
-| Estimated vehicle speed (calibration-based, labelled estimate) | ✅ Live in guest mode + `speed_kmh` in backend detections |
+| Estimated vehicle speed (calibration-based, labelled estimate) | ✅ Live in guest + logged-in live view (browser COCO-SSD) + `speed_kmh` in backend detections |
 | Video upload (MP4/WebM/MOV/AVI, magic-byte + size validation), drag-drop, metadata probe | ✅ Live |
 | Direct video URL ingestion with SSRF protection (private IPs blocked) | ✅ Live |
 | Webcam preview (`getUserMedia`) | ✅ Live (browser-side; camera analyses are not uploaded/processed server-side) |

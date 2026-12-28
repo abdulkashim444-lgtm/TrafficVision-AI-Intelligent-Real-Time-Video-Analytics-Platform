@@ -4,6 +4,10 @@ import { Button, DemoBadge, ErrorState, LoadingState, StatusBadge } from '../com
 import { MetricsPanel, OverlayControls, ZoneEditor, type DrawMode, type OverlayToggles } from '../features/live/LivePanels';
 import { InsightsPanel } from '../features/live/InsightsPanel';
 import { drawDemoScene, drawOverlay } from '../features/live/draw';
+import { useBrowserDetection } from '../features/live/useBrowserDetection';
+import {
+  DEFAULT_CALIBRATION, SPEED_LIMIT_ZONES, classifySpeed, overspeedTracks,
+} from '../lib/guest/tracker';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { DEMO_H, DEMO_SUMMARY, DEMO_W, demoFrameAt, evaluateZoneRules } from '../lib/demo';
@@ -34,6 +38,16 @@ export default function LivePage() {
   const [pending, setPending] = useState<{ type: Zone['type']; points: ZonePoint[] } | null>(null);
   const [toggles, setToggles] = useState<OverlayToggles>({ detections: true, labels: true, zones: true, faceBlur: true });
   const [notice, setNotice] = useState<string | null>(null);
+  // Browser COCO-SSD detection (every vehicle) — replaces backend motion
+  // blobs in the live overlay. Backend still produces report/insights.
+  const [browserAi, setBrowserAi] = useState(true);
+  const [threshold, setThreshold] = useState(0.3);
+  const [zone, setZone] = useState<'city' | 'highway' | 'custom'>('city');
+  const [customLimit, setCustomLimit] = useState(50);
+  const [distance, setDistance] = useState(DEFAULT_CALIBRATION.distanceMeters);
+  const speedLimit = zone === 'custom'
+    ? Math.max(1, customLimit || 1)
+    : SPEED_LIMIT_ZONES.find(z => z.id === zone)!.limitKmh;
 
   const stageRef = useRef<HTMLDivElement>(null);
   const baseCanvas = useRef<HTMLCanvasElement>(null);
@@ -49,6 +63,18 @@ export default function LivePage() {
   const hoverRef = useRef<ZonePoint | null>(null);
   const drawModeRef = useRef(drawMode); drawModeRef.current = drawMode;
   const alertIdsRef = useRef('');
+  const browserEnabled = !isDemo && browserAi && !!analysis?.video_id;
+  const browser = useBrowserDetection(videoRef, browserEnabled, threshold, {
+    lineAFrac: DEFAULT_CALIBRATION.lineAFrac,
+    lineBFrac: DEFAULT_CALIBRATION.lineBFrac,
+    distanceMeters: distance,
+  });
+  const browserRef = useRef(browser);
+  browserRef.current = browser;
+  const speedLimitRef = useRef(speedLimit);
+  speedLimitRef.current = speedLimit;
+  const browserOnRef = useRef(false);
+  browserOnRef.current = browserEnabled && browser.modelState === 'ready';
 
   // ---- load real analysis ----
   useEffect(() => {
@@ -169,7 +195,20 @@ export default function LivePage() {
             const key = zoneAlerts.map(a => a.id).join(',');
             if (key !== alertIdsRef.current) { alertIdsRef.current = key; setAlerts(zoneAlerts); }
           }
-          const { detections, faces, w, h } = frameRef.current;
+          const useBrowser = browserOnRef.current && browserRef.current.activeRef.current.length >= 0
+            && videoRef.current && videoRef.current.videoWidth > 0;
+          const browserDets: Detection[] = useBrowser
+            ? browserRef.current.activeRef.current.map(tr => ({
+                class: tr.className, confidence: tr.confidence,
+                bbox: { x: tr.bbox[0], y: tr.bbox[1], width: tr.bbox[2], height: tr.bbox[3] },
+                track_id: tr.id, speed_kmh: tr.speedKmh,
+                overspeed: classifySpeed(tr.speedKmh, speedLimitRef.current).status === 'overspeed',
+              }))
+            : [];
+          const { faces } = frameRef.current;
+          const detections = useBrowser ? browserDets : frameRef.current.detections;
+          const w = useBrowser ? videoRef.current!.videoWidth : frameRef.current.w;
+          const h = useBrowser ? videoRef.current!.videoHeight : frameRef.current.h;
           if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
           const t = togglesRef.current;
           drawOverlay(ctx, {
@@ -178,6 +217,7 @@ export default function LivePage() {
             hover: hoverRef.current,
             showDetections: t.detections, showLabels: t.labels, showZones: t.zones, faceBlur: t.faceBlur,
             frameW: w, frameH: h, video: isDemo ? null : videoRef.current,
+            countingLines: useBrowser ? DEFAULT_CALIBRATION : null,
           });
         }
       }
@@ -262,7 +302,9 @@ export default function LivePage() {
   if (!isDemo && loadError) return <ErrorState message={loadError} />;
   if (!isDemo && !analysis) return <LoadingState label="Loading analysis…" />;
 
-  const modelLabel = isDemo ? 'Demo — synthetic' : `${titleCase(String(analysis!.model))}${analysis!.model_mode ? ` (${analysis!.model_mode})` : ''}`;
+  const modelLabel = isDemo ? 'Demo — synthetic'
+    : browserEnabled ? 'COCO-SSD (browser, every vehicle) + backend report'
+    : `${titleCase(String(analysis!.model))}${analysis!.model_mode ? ` (${analysis!.model_mode})` : ''}`;
   const status = isDemo ? 'DEMO LIVE' : analysis!.status;
 
   return (
@@ -303,7 +345,7 @@ export default function LivePage() {
                     autoPlay muted playsInline
                     onLoadedMetadata={e => { setDuration(e.currentTarget.duration || 0); frameRef.current.w = e.currentTarget.videoWidth || DEMO_W; frameRef.current.h = e.currentTarget.videoHeight || DEMO_H; }}
                     onTimeUpdate={e => setElapsedThrottled(e.currentTarget.currentTime)}
-                    onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+                    onPlay={() => { setPlaying(true); browserRef.current.start(); }} onPause={() => setPlaying(false)} />
                 : <div className="absolute inset-0 flex items-center justify-center p-8 text-center text-sm text-slate-400">
                     No stored video for this source — detections stream over the overlay when frames arrive.
                   </div>}
@@ -380,8 +422,93 @@ export default function LivePage() {
           )}
         </div>
 
-        <MetricsPanel metrics={metrics} alerts={alerts} modelLabel={modelLabel}
-          threshold={isDemo ? 0.5 : analysis!.confidence_threshold ?? 0.5} status={status} />
+        <div className="space-y-4">
+          {!isDemo && analysis!.video_id && (
+            <section className="card space-y-3 p-5" aria-label="Browser AI detection and speed limit">
+              <h2 className="font-bold">Browser AI detection</h2>
+              <label className="flex items-center justify-between gap-3 text-sm">
+                <span>Every-vehicle detection (COCO-SSD)<br />
+                  <span className="text-xs text-slate-500">Off = backend motion overlay (merges dense traffic)</span></span>
+                <input type="checkbox" checked={browserAi} onChange={e => setBrowserAi(e.target.checked)}
+                  aria-label="Toggle browser AI detection" className="h-5 w-5 accent-emerald-400" />
+              </label>
+              {browserAi && browser.modelState === 'loading' && <p className="text-sm text-amber-300">Loading COCO-SSD model… (first visit downloads a few MB)</p>}
+              {browserAi && browser.modelState === 'ready' && (
+                <p className="text-sm text-emerald-300">● Model ready — {browser.stats.active.length} vehicles in frame · {browser.stats.all.length} tracked
+                  {browser.stats.fps > 0 && <> · {browser.stats.fps.toFixed(1)} fps</>}</p>
+              )}
+              {browserAi && browser.modelState === 'error' && (
+                <p className="flex items-center gap-3 text-sm text-red-300">
+                  Model failed to load ({browser.modelError}).
+                  <Button variant="ghost" onClick={() => { void browser.retryLoad(); }}>Retry</Button>
+                </p>
+              )}
+              <label className="block text-sm">
+                <span className="text-slate-300">Confidence threshold: {threshold.toFixed(2)} (lower = more vehicles, more false boxes)</span>
+                <input type="range" min={0.2} max={0.9} step={0.05} value={threshold}
+                  onChange={e => setThreshold(Number(e.target.value))} className="mt-1 w-full" />
+              </label>
+              <div>
+                <h3 className="text-sm font-bold">Speed limit zone</h3>
+                <div className="mt-2 grid grid-cols-3 gap-2" role="group" aria-label="Choose speed limit">
+                  {SPEED_LIMIT_ZONES.map(z => (
+                    <button key={z.id} type="button" onClick={() => setZone(z.id)} aria-pressed={zone === z.id}
+                      className={`btn-focus rounded-xl border px-2 py-2 text-sm ${zone === z.id ? 'border-red-400 bg-red-400/15 font-bold text-red-200' : 'border-line text-slate-300 hover:text-accent'}`}>
+                      {z.label}<br /><span className="font-mono">{z.limitKmh} km/h</span>
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => setZone('custom')} aria-pressed={zone === 'custom'}
+                    className={`btn-focus rounded-xl border px-2 py-2 text-sm ${zone === 'custom' ? 'border-red-400 bg-red-400/15 font-bold text-red-200' : 'border-line text-slate-300 hover:text-accent'}`}>
+                    Custom<br /><span className="font-mono">{customLimit} km/h</span>
+                  </button>
+                </div>
+                {zone === 'custom' && (
+                  <input type="number" min={1} max={200} value={customLimit} aria-label="Custom limit km/h"
+                    onChange={e => setCustomLimit(Math.max(1, Number(e.target.value) || 1))}
+                    className="btn-focus mt-2 w-full rounded-xl border border-line bg-panel2 px-3 py-2" />
+                )}
+                <p className="mt-2 text-sm text-slate-300">
+                  Limit <strong className="text-red-300">{speedLimit} km/h</strong> — estimated above it = red OVERSPEED box.
+                </p>
+                <p className="text-sm font-bold text-red-300">
+                  Overspeed (estimated): {overspeedTracks(browser.stats.all, speedLimit).length}
+                </p>
+                <ul className="mt-1 space-y-1 text-sm">
+                  {[...overspeedTracks(browser.stats.all, speedLimit)].reverse().slice(0, 10).map(tr => (
+                    <li key={tr.id} className="flex justify-between text-red-200">
+                      <span className="capitalize">ID {tr.id} · {tr.className}</span>
+                      <span className="font-mono">~{Math.round(tr.speedKmh!)} km/h</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <label className="block text-sm">
+                <span className="text-slate-300">Distance between yellow lines (meters)</span>
+                <input type="number" min={1} max={500} value={distance}
+                  onChange={e => setDistance(Math.max(1, Number(e.target.value) || 1))}
+                  className="btn-focus mt-1 w-full rounded-xl border border-line bg-panel2 px-3 py-2" />
+                <span className="mt-1 block text-xs text-slate-500">
+                  Speed is a calibration-based estimate — set the real road distance between
+                  the yellow lines. Overspeed is indicative only, not challan/enforcement grade.
+                  Very small/distant vehicles in dense traffic may still be missed.
+                </span>
+              </label>
+            </section>
+          )}
+          <MetricsPanel
+            metrics={browserEnabled && browser.modelState === 'ready' ? {
+              fps: browser.stats.fps, latency_ms: browser.stats.latencyMs,
+              objects: browser.stats.active.length,
+              vehicles: browser.stats.active.filter(tr => tr.className !== 'person').length,
+              people: browser.stats.active.filter(tr => tr.className === 'person').length,
+              avg_confidence: browser.stats.active.length
+                ? browser.stats.active.reduce((a, tr) => a + tr.confidence, 0) / browser.stats.active.length
+                : undefined,
+              density: metrics.density, cleanliness: metrics.cleanliness,
+            } : metrics}
+            alerts={alerts} modelLabel={modelLabel}
+            threshold={browserEnabled ? threshold : isDemo ? 0.5 : analysis!.confidence_threshold ?? 0.5} status={status} />
+        </div>
       </div>
     </div>
   );

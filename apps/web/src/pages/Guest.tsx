@@ -35,7 +35,7 @@ export default function Guest() {
   const [fileSize, setFileSize] = useState(0);
   const [videoUrl, setVideoUrl] = useState('');
   const [playing, setPlaying] = useState(false);
-  const [threshold, setThreshold] = useState(0.45);
+  const [threshold, setThreshold] = useState(0.35);
   const [lineA, setLineA] = useState(DEFAULT_CALIBRATION.lineAFrac);
   const [lineB, setLineB] = useState(DEFAULT_CALIBRATION.lineBFrac);
   const [distance, setDistance] = useState(DEFAULT_CALIBRATION.distanceMeters);
@@ -125,7 +125,7 @@ export default function Guest() {
     const model = modelRef.current;
     if (!video || !model || video.paused || video.ended) return;
     try {
-      const predictions = await model.detect(video, 40, thresholdRef.current);
+      const predictions = await model.detect(video, 100, thresholdRef.current);
       const detections: RawDetection[] = predictions
         .filter(p => (VEHICLE_CLASSES as readonly string[]).includes(p.class))
         .map(p => ({ className: p.class, score: p.score, bbox: p.bbox }));

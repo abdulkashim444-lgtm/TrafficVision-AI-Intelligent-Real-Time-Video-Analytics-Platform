@@ -94,6 +94,8 @@ export interface OverlayOptions {
   draft: ZonePoint[]; draftType: Zone['type'] | null; hover: ZonePoint | null;
   showDetections: boolean; showLabels: boolean; showZones: boolean; faceBlur: boolean;
   frameW: number; frameH: number; video?: HTMLVideoElement | null;
+  /** Yellow counting lines (fractions of frame height) for speed calibration. */
+  countingLines?: { lineAFrac: number; lineBFrac: number } | null;
 }
 
 export function drawOverlay(ctx: CanvasRenderingContext2D, o: OverlayOptions) {
@@ -101,6 +103,18 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, o: OverlayOptions) {
   ctx.clearRect(0, 0, W, H);
   const fontPx = Math.max(13, W / 72);
   if (o.showZones) for (const z of o.zones) drawZone(ctx, z, W, H, fontPx);
+  if (o.countingLines) {
+    const lines: Array<[number, string]> = [
+      [o.countingLines.lineAFrac * H, 'Northbound'],
+      [o.countingLines.lineBFrac * H, 'Southbound'],
+    ];
+    for (const [y, label] of lines) {
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = Math.max(2, W / 480);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+      ctx.font = `700 ${fontPx}px system-ui, sans-serif`; ctx.fillStyle = '#facc15';
+      ctx.fillText(label, 8, y - 6);
+    }
+  }
   if (o.draftType && o.draft.length) {
     const pts = o.hover && o.draftType !== 'rectangle' ? [...o.draft, o.hover] : o.draft;
     ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
@@ -119,7 +133,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, o: OverlayOptions) {
   if (o.showDetections) for (const d of o.detections) {
     const { x, y, width: w, height: h } = d.bbox;
     if (x + w < 0 || x > W) continue;
-    const color = d.class.toLowerCase() === 'person' ? '#fbbf24' : '#22c55e';
+    const color = d.overspeed ? '#ef4444' : d.class.toLowerCase() === 'person' ? '#fbbf24' : '#22c55e';
     ctx.strokeStyle = color; ctx.lineWidth = 2.5;
     ctx.strokeRect(x, y, w, h);
     // corner accents
@@ -129,11 +143,11 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, o: OverlayOptions) {
     ctx.moveTo(x + w - c, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - c);
     ctx.stroke();
     if (o.showLabels) {
-      const label = `${d.track_id !== undefined ? `ID ${d.track_id} | ` : ''}${d.class.toLowerCase()} ${d.confidence.toFixed(2)}${d.speed_kmh != null && d.speed_kmh > 1 ? ` · ${Math.round(d.speed_kmh)} km/h` : ''}`;
+      const label = `${d.track_id !== undefined ? `ID ${d.track_id} | ` : ''}${d.class.toLowerCase()} ${d.confidence.toFixed(2)}${d.speed_kmh != null && d.speed_kmh > 1 ? ` · ${Math.round(d.speed_kmh)} km/h` : ''}${d.overspeed ? ' · OVERSPEED' : ''}`;
       ctx.font = `700 ${fontPx}px ui-monospace, monospace`;
       const tw = ctx.measureText(label).width + 14;
       const ly = Math.max(0, y - fontPx - 10);
-      ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(x, ly, tw, fontPx + 9);
+      ctx.fillStyle = d.overspeed ? 'rgba(185,28,28,0.92)' : 'rgba(0,0,0,0.72)'; ctx.fillRect(x, ly, tw, fontPx + 9);
       ctx.fillStyle = '#ffffff'; ctx.fillText(label, x + 7, ly + fontPx + 1);
     }
   }
