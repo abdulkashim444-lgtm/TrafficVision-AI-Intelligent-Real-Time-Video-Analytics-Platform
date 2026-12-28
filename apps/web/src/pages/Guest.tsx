@@ -47,7 +47,6 @@ export default function Guest() {
     : SPEED_LIMIT_ZONES.find(z => z.id === zone)!.limitKmh;
   const speedLimitRef = useRef(speedLimit);
   speedLimitRef.current = speedLimit;
-  const [dragLine, setDragLine] = useState<'A' | 'B' | null>(null);
 
   const calibRef = useRef<Calibration>({ ...DEFAULT_CALIBRATION, frameHeight: 720 });
   calibRef.current = { lineAFrac: lineA, lineBFrac: lineB, distanceMeters: distance, frameHeight: videoRef.current?.videoHeight || 720 };
@@ -72,7 +71,7 @@ export default function Guest() {
 
   useEffect(() => { void loadModel(); }, [loadModel]);
   // Recolour boxes immediately when the limit changes (even while paused).
-  useEffect(() => { if (!playing) draw(stats.active); }, [speedLimit]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!playing) draw(stats.active); }, [speedLimit, lineA, lineB]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { cancelAnimationFrame(loopRef.current); if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
 
   const draw = useCallback((active: Track[]) => {
@@ -156,6 +155,17 @@ export default function Guest() {
     setStats(prev => ({ ...prev, all: [...prev.all] }));
   };
 
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused || video.ended) {
+      if (video.ended) video.currentTime = 0;
+      void video.play().catch(() => { /* native controls remain available */ });
+    } else {
+      video.pause();
+    }
+  };
+
   const pickFile = (file: File | undefined) => {
     if (!file) return;
     if (videoUrl) URL.revokeObjectURL(videoUrl);
@@ -203,23 +213,9 @@ export default function Guest() {
     }
   };
 
-  // Draggable counting lines on the overlay.
-  const canvasPos = (e: React.PointerEvent) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    return (e.clientY - rect.top) / rect.height;
-  };
-  const onPointerDown = (e: React.PointerEvent) => {
-    const frac = canvasPos(e);
-    if (Math.abs(frac - lineA) < 0.03) setDragLine('A');
-    else if (Math.abs(frac - lineB) < 0.03) setDragLine('B');
-  };
-  const onPointerMove = (e: React.PointerEvent) => {
-    if (!dragLine) return;
-    const frac = Math.min(0.95, Math.max(0.05, canvasPos(e)));
-    if (dragLine === 'A') setLineA(Math.min(frac, lineB - 0.05));
-    else setLineB(Math.max(frac, lineA + 0.05));
-    if (!playing) draw(stats.active);
-  };
+  // Counting lines are positioned with the sliders in Calibration & settings.
+  // The detection canvas is pointer-events-none so it can never block the
+  // video's native controls (play/pause/seek/volume/fullscreen).
 
   const counts = countByClass(stats.all);
   const avgSpeed = averageSpeedKmh(stats.all);
@@ -270,17 +266,18 @@ export default function Guest() {
                 <>
                   <video
                     ref={videoRef} src={videoUrl} controls playsInline className="block w-full"
-                    onPlay={onPlay} onPause={onPause}
-                    onLoadedMetadata={() => draw([])}
+                    onPlay={onPlay} onPause={onPause} onEnded={onPause}
+                    onLoadedMetadata={e => {
+                      draw([]);
+                      // Best-effort autoplay after the user picks a file;
+                      // if the browser blocks it, the Play button below works.
+                      void e.currentTarget.play().catch(() => { /* use Play button */ });
+                    }}
                   />
                   <canvas
                     ref={canvasRef}
-                    className="pointer-events-auto absolute inset-0 h-full w-full touch-none"
-                    style={{ cursor: dragLine ? 'grabbing' : 'default' }}
-                    onPointerDown={onPointerDown}
-                    onPointerMove={onPointerMove}
-                    onPointerUp={() => setDragLine(null)}
-                    aria-label="Detection overlay. Drag the yellow counting lines to position them."
+                    className="pointer-events-none absolute inset-0 h-full w-full"
+                    aria-hidden="true"
                   />
                 </>
               ) : (
@@ -304,6 +301,15 @@ export default function Guest() {
               onChange={e => pickFile(e.target.files?.[0])}
             />
             <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+              {videoUrl && (
+                <button
+                  type="button" onClick={togglePlay}
+                  aria-label={playing ? 'Pause video' : 'Play video'}
+                  className="btn-focus rounded-2xl bg-emerald-500 px-6 py-3 text-base font-bold text-black hover:bg-emerald-400"
+                >
+                  {playing ? '⏸ Pause' : '▶ Play video'}
+                </button>
+              )}
               <Button variant="ghost" onClick={() => fileInputRef.current?.click()}>
                 {videoUrl ? 'Choose another video' : 'Choose video'}
               </Button>
@@ -323,8 +329,8 @@ export default function Guest() {
               accuracy and is not enforcement-grade. A red OVERSPEED box only means the
               <em> estimated</em> speed is above your selected {speedLimit} km/h limit — indicative,
               not a challan. License-plate reading is intentionally not
-              included (unreliable from typical footage, and a privacy risk). Drag the yellow
-              lines on the video to match your road.
+              included (unreliable from typical footage, and a privacy risk). Position the
+              yellow lines with the Northbound / Southbound sliders to match your road.
             </p>
           </section>
 
